@@ -10,9 +10,11 @@ Five reproducible case studies based on my internship and research experience. E
 
 [**Credit card application funnel →**](case-studies/application-funnel.md)
 
-Where are applications getting stuck, and what should an operations team review first? The project delivers a cohort-based funnel, an as-of verification queue, and a weekly management brief.
+Verification accounted for the largest absolute stage drop in the synthetic cohort. The case compares web and branch conversion, reconciles the weekly backlog, and explains which records an operations team would review first.
 
-[![Credit card funnel with counts for four stages on a fixed-follow-up synthetic cohort](assets/application-funnel.svg)](case-studies/application-funnel.md)
+[Read the sample weekly brief](examples/verification-weekly-brief.md)
+
+[![Credit card funnel with stage counts and conversion relative to the previous stage](assets/application-funnel.svg)](case-studies/application-funnel.md)
 
 ## Case studies
 
