@@ -5,10 +5,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .common import INK, TEAL, figure, save_figure
+from .common import CORAL, INK, TEAL, figure, save_figure
 
 AS_OF = pd.Timestamp("2025-04-07")
 HORIZON_DAYS = 14
+BACKLOG_AGE_DAYS = 2
 MAX_QUEUE_AGE = 21
 REVIEW_CAPACITY = 100
 STAGES = ["submitted_at", "verification_started", "verified_at", "approved_at"]
@@ -64,7 +65,8 @@ def verification_backlog(applications: pd.DataFrame, as_of: pd.Timestamp) -> pd.
     age = (as_of - entered).dt.days
     still_waiting = applications["verified_at"].isna() | applications["verified_at"].gt(as_of)
     queue = applications.loc[
-        age.ge(2) & still_waiting, ["application_id", "channel", "verification_started"]
+        age.ge(BACKLOG_AGE_DAYS) & still_waiting,
+        ["application_id", "channel", "verification_started"],
     ].copy()
     queue["days_waiting"] = age.loc[queue.index].astype(int)
     return queue
@@ -78,8 +80,14 @@ def verification_queue(backlog: pd.DataFrame) -> pd.DataFrame:
 
 
 def weekly_report(applications: pd.DataFrame, as_of: pd.Timestamp) -> pd.DataFrame:
+    crosses_threshold = applications["verification_started"] + pd.Timedelta(days=BACKLOG_AGE_DAYS)
+    verified = applications["verified_at"]
+    qualifies = verified.isna() | verified.gt(crosses_threshold)
+    entered_at = crosses_threshold.where(qualifies)
+    exited_at = verified.where(entered_at.notna())
     rows = []
     for week in pd.date_range("2025-01-27", as_of, freq="W-MON"):
+        previous_snapshot = week - pd.Timedelta(days=7)
         # Each snapshot represents the start of the week. The prior fully
         # matured submission cohort is used for the comparable completion rate.
         cohort_end = week - pd.Timedelta(days=HORIZON_DAYS)
@@ -93,8 +101,11 @@ def weekly_report(applications: pd.DataFrame, as_of: pd.Timestamp) -> pd.DataFra
             {
                 "snapshot_date": week,
                 "mature_cohort_submissions": len(block),
+                "approved_within_14d": int(within_window.sum()),
                 "approved_14d_rate": within_window.mean(),
                 "verification_backlog": len(verification_backlog(applications, week)),
+                "backlog_entered": int((entered_at.gt(previous_snapshot) & entered_at.le(week)).sum()),
+                "backlog_exited": int((exited_at.gt(previous_snapshot) & exited_at.le(week)).sum()),
             }
         )
     return pd.DataFrame(rows)
@@ -115,19 +126,50 @@ def run(seed: int, destination: Path) -> dict:
     latest, previous = weekly.iloc[-1], weekly.iloc[-2]
     rate_delta = 100 * (latest["approved_14d_rate"] - previous["approved_14d_rate"])
     backlog_delta = int(latest["verification_backlog"] - previous["verification_backlog"])
+    eligible = int(backlog["days_waiting"].le(MAX_QUEUE_AGE).sum())
+    overdue = len(backlog) - eligible
+    entered, exited = int(latest["backlog_entered"]), int(latest["backlog_exited"])
     (destination / "weekly_brief.md").write_text(
-        f"# Weekly verification brief\n\nSynthetic snapshot for {AS_OF.date()}. "
-        f"The mature cohort's 14-day approval rate changed {rate_delta:+.1f} pp week over week. "
-        f"The verification backlog changed {backlog_delta:+d} applications. "
-        "Check the verification queue and review operations context before outreach.\n",
+        "# Weekly Verification Brief\n\n"
+        f"Synthetic operations snapshot for {AS_OF.date()} · seed {seed}\n\n"
+        "| Operations measure | Previous week | This week | Change |\n"
+        "| --- | ---: | ---: | ---: |\n"
+        f"| Verification backlog at snapshot | {previous['verification_backlog']:,} "
+        f"| {latest['verification_backlog']:,} | {backlog_delta:+,} |\n"
+        f"| Approval within 14 days of submission | {previous['approved_14d_rate']:.1%} "
+        f"| {latest['approved_14d_rate']:.1%} | {rate_delta:+.1f} pp |\n"
+        f"| 14-day approvals / mature submissions | {previous['approved_within_14d']:,}"
+        f" / {previous['mature_cohort_submissions']:,} | {latest['approved_within_14d']:,}"
+        f" / {latest['mature_cohort_submissions']:,} | |\n\n"
+        f"**Inventory movement.** {entered:,} records crossed the {BACKLOG_AGE_DAYS}-day waiting threshold "
+        f"while unresolved and {exited:,} were verified out of the backlog. The difference reconciles "
+        "the opening and closing balances.\n\n"
+        f"**Review plan.** The oldest-first queue contains {len(queue):,} of {eligible:,} eligible records "
+        f"aged {BACKLOG_AGE_DAYS}–{MAX_QUEUE_AGE} days. Reconcile the {overdue:,} older records separately "
+        "to confirm status. The queue supports human review.\n\n"
+        "**Next check.** Compare the elapsed time from verification start to completion by channel and "
+        "sample open cases for missing documents, retries, or routing issues before testing a workflow change. "
+        "Repeat the backlog measures on the next reporting date.\n\n"
+        "Approval uses a fully observed weekly submission cohort. Backlog uses open verification records "
+        "at the snapshot date, across submission cohorts.\n",
         encoding="utf-8",
     )
 
-    fig, ax = figure("Credit card application funnel", "Synthetic cohort • fixed 14-day follow-up")
-    ax.barh(["Submitted", "Verification started", "Verified", "Approved"], applications_by_stage, color=TEAL)
+    fig, ax = figure("Credit card application funnel", f"Synthetic data · seed {seed} · 14 days from submission")
+    bars = ax.barh(
+        ["Submitted", "Verification started", "Verified", "Approved"],
+        applications_by_stage,
+        color=[TEAL, TEAL, CORAL, TEAL],
+    )
     ax.invert_yaxis()
-    ax.set_xlim(0, max(applications_by_stage) * 1.16)
-    ax.bar_label(ax.containers[0], fmt="{:,.0f}", padding=5, color=INK)
+    ax.set_xlim(0, max(applications_by_stage) * 1.37)
+    conversion = overall["pct_of_previous"].tolist()
+    labels = [f"{applications_by_stage[0]:,}"]
+    labels.extend(
+        f"{count:,}  ·  {rate:.1%} of prior"
+        for count, rate in zip(applications_by_stage[1:], conversion[1:])
+    )
+    ax.bar_label(bars, labels=labels, padding=5, color=INK)
     ax.set_xticks([])
     save_figure(fig, destination / "figure.svg")
     return {
@@ -137,8 +179,10 @@ def run(seed: int, destination: Path) -> dict:
         "stage_counts": dict(zip(STAGES, applications_by_stage)),
         "verification_completion_pct": round(overall.loc[2, "pct_of_previous"] * 100, 2),
         "verification_backlog": len(backlog),
-        "eligible_for_review": int(backlog["days_waiting"].le(MAX_QUEUE_AGE).sum()),
+        "eligible_for_review": eligible,
         "queued_for_review": len(queue),
         "weekly_approval_change_pp": round(rate_delta, 2),
         "weekly_backlog_change": backlog_delta,
+        "weekly_backlog_entered": entered,
+        "weekly_backlog_exited": exited,
     }
