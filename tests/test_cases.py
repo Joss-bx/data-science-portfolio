@@ -28,6 +28,27 @@ class PortfolioCases(unittest.TestCase):
         self.assertEqual(set(backlog["application_id"]), {"future", "stale"})
         self.assertEqual(funnel.verification_queue(backlog)["application_id"].tolist(), ["future"])
 
+    def test_weekly_backlog_flows_account_for_same_week_entries_and_exits(self):
+        events = pd.DataFrame(
+            {
+                "application_id": ["existing", "same-week", "new", "no-backlog"],
+                "channel": "Web",
+                "submitted_at": pd.to_datetime(["2025-01-17", "2025-01-27", "2025-01-30", "2025-01-28"]),
+                "verification_started": pd.to_datetime(["2025-01-18", "2025-01-28", "2025-01-31", "2025-01-29"]),
+                "verified_at": pd.to_datetime(["2025-01-29", "2025-02-02", None, "2025-01-31"]),
+                "approved_at": pd.to_datetime([None, None, None, None]),
+            }
+        )
+        weekly = funnel.weekly_report(events, pd.Timestamp("2025-02-03"))
+        first, second = weekly.iloc[0], weekly.iloc[1]
+        self.assertEqual(first["verification_backlog"], 1)
+        self.assertEqual(second["backlog_entered"], 2)
+        self.assertEqual(second["backlog_exited"], 2)
+        self.assertEqual(
+            second["verification_backlog"],
+            first["verification_backlog"] + second["backlog_entered"] - second["backlog_exited"],
+        )
+
     def test_survey_cleaning_reconciles_rows(self):
         data, audit = adoption.clean(adoption.generate(42))
         self.assertEqual(len(data), 638)
